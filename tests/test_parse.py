@@ -136,3 +136,64 @@ def test_video_formats_and_keys():
     assert downloader.format_kind(downloader.DEFAULT_FORMAT) == "audio"
     assert downloader.library_key("youtube abc", "video") == "youtube abc video"
     assert downloader.library_key("youtube abc", "audio") == "youtube abc"
+
+
+def test_links_and_artist_names_are_told_apart():
+    from tunegrab.downloader import is_link
+    for link in ("https://youtu.be/abc", "www.youtube.com/watch?v=abc", "youtube.com/playlist?list=x"):
+        assert is_link(link)
+    for name in ("Coldplay", "AC/DC", "Mr. Probz", "Guns N' Roses"):
+        assert not is_link(name)
+
+
+def test_artist_search_lists_each_song_once(monkeypatch):
+    seen = []
+
+    class FakeYDL:
+        def __init__(self, options):
+            seen.append(options)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def extract_info(self, url, download):
+            seen.append(url)
+            return {"_type": "playlist", "title": "AC/DC - songs", "extractor_key": "YoutubeMusicSearchURL",
+                    "webpage_url": url, "entries": [
+                        {"id": "a", "title": "Thunderstruck", "ie_key": "Youtube",
+                         "url": "https://music.youtube.com/watch?v=a"},
+                        {"id": "a", "title": "Thunderstruck", "ie_key": "Youtube",
+                         "url": "https://music.youtube.com/watch?v=a"},       # same video twice
+                        {"id": "b", "title": "Thunderstruck (Live)", "ie_key": "Youtube",
+                         "url": "https://music.youtube.com/watch?v=b"},       # other version
+                        {"id": "c", "title": "Back In Black", "ie_key": "Youtube",
+                         "url": "https://music.youtube.com/watch?v=c"},
+                    ]}
+
+    monkeypatch.setattr("tunegrab.downloader.YoutubeDL", FakeYDL)
+    entries, title = fetch_info("AC/DC")
+    assert [e.id for e in entries] == ["a", "c"] and title == "AC/DC"
+    assert entries[0].key == "youtube a"
+    assert seen[1] == "https://music.youtube.com/search?q=AC%2FDC#songs"
+
+
+def test_artist_search_without_results_raises(monkeypatch):
+    class FakeYDL:
+        def __init__(self, options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def extract_info(self, url, download):
+            return {"_type": "playlist", "entries": []}
+
+    monkeypatch.setattr("tunegrab.downloader.YoutubeDL", FakeYDL)
+    with pytest.raises(ValueError, match="No songs found"):
+        fetch_info("Nobody at all")

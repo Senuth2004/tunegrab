@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Type an artist name instead of a link to list their songs from YouTube Music, each song once
+  (repeats, live versions and re-uploads are left out). Tick all or some and download as usual.
+
 ## 0.4.0
 - Added video downloads: mp4 (best, 1080p, 720p, 480p) and mkv, with merged audio, thumbnail and title.
 - Added Facebook and Instagram support for videos, reels and multi-video posts, as audio or video.

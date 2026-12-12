@@ -2,17 +2,20 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import quote
 
 from yt_dlp import YoutubeDL
 from yt_dlp.postprocessor import FFmpegPostProcessor, get_postprocessor
 from yt_dlp.utils import DownloadCancelled
 
 from .library import Library
+from .recommend import normalize
 
 AUDIO = "audio"
 VIDEO = "video"
@@ -163,8 +166,47 @@ def _add_cookies(opts: dict, cookies_browser: str) -> dict:
     return opts
 
 
+ARTIST_SEARCH_URL = "https://music.youtube.com/search?q={}#songs"  # YouTube Music, songs only
+ARTIST_SEARCH_DEPTH = 100
+
+
+def is_link(text: str) -> bool:
+    """A link (with or without https://) rather than an artist name like "AC/DC" or "Mr. Probz"."""
+    return bool(re.match(r"(https?://|www\.)", text, re.I) or re.search(r"\w\.[a-z]{2,}/", text, re.I))
+
+
+def unique_tracks(entries: list[Entry]) -> list[Entry]:
+    """One entry per song: drop repeated ids and other versions ("Song (Live)", a re-upload)."""
+    seen, out = set(), []
+    for e in entries:
+        name = normalize(e.title) or e.id
+        if e.id not in seen and name not in seen:
+            seen.update((e.id, name))
+            out.append(e)
+    return out
+
+
+def search_artist(name: str, cookies_browser: str = "") -> tuple[list[Entry], Optional[str]]:
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extract_flat": "in_playlist",
+        "playlistend": ARTIST_SEARCH_DEPTH,
+        "compat_opts": ["no-certifi"],
+    }
+    with YoutubeDL(_add_cookies(opts, cookies_browser)) as ydl:
+        info = ydl.extract_info(ARTIST_SEARCH_URL.format(quote(name, safe="")), download=False)
+    if not (info or {}).get("entries"):
+        raise ValueError(f"No songs found for \"{name}\".")
+    entries, _ = parse_info(info)
+    return unique_tracks(entries), name
+
+
 def fetch_info(url: str, song_only: bool = False,
                cookies_browser: str = "") -> tuple[list[Entry], Optional[str]]:
+    if not is_link(url):
+        return search_artist(url, cookies_browser)
     opts = {
         "quiet": True,
         "no_warnings": True,

@@ -20,7 +20,7 @@ from yt_dlp.utils import DownloadCancelled, sanitize_filename
 from . import __version__, recommend, updater
 from .downloader import (
     AUDIO, AUDIO_FORMATS, COOKIE_BROWSERS, DEFAULT_FORMAT, FORMATS, VIDEO, VIDEO_FORMATS, Entry,
-    Result, download_entry, fetch_info, ffmpeg_location, format_kind, library_key,
+    Result, download_entry, fetch_info, is_link, ffmpeg_location, format_kind, library_key,
 )
 from .library import BLOCKED, DOWNLOADED, Library
 from .theme import apply_theme
@@ -192,6 +192,7 @@ class MainWindow(QMainWindow):
         self.entries: list[Entry] = []
         self.playlist_title: Optional[str] = None
         self.fetcher: Optional[FetchWorker] = None
+        self._artist_search = False
         self.worker: Optional[DownloadWorker] = None
         self._download_active = False
 
@@ -227,7 +228,7 @@ class MainWindow(QMainWindow):
         top = QHBoxLayout()
         self.url = QLineEdit()
         self.url.setPlaceholderText(
-            "Paste a YouTube, Facebook or Instagram link (video, song or playlist), then press Enter")
+            "Paste a YouTube, Facebook or Instagram link, or type an artist name to find their songs, then press Enter")
         self.url.setClearButtonEnabled(True)
         self.url.returnPressed.connect(self.fetch)
         self.fetch_btn = QPushButton("Fetch")
@@ -390,7 +391,9 @@ class MainWindow(QMainWindow):
         self.table.setRowCount(0)
         self._update_download_button()
         self.fetch_btn.setEnabled(False)
-        self.summary.setText("Looking up the link...")
+        self._artist_search = not is_link(url)
+        self.summary.setText(
+            "Searching for the artist's songs..." if self._artist_search else "Looking up the link...")
         self.fetcher = FetchWorker(url, self.song_only.isChecked(), cookies_browser=self.cookies_browser())
         self.fetcher.done.connect(self._fetched)
         self.fetcher.failed.connect(self._fetch_failed)
@@ -435,7 +438,8 @@ class MainWindow(QMainWindow):
             self.table.setItem(row, 0, item)
             self.table.setItem(row, 1, QTableWidgetItem(e.uploader))
             self.table.setItem(row, 2, QTableWidgetItem(text))
-        kind = f"Playlist: {title}" if title else ("Single video" if self._kind == VIDEO else "Single song")
+        label = "Artist" if self._artist_search else "Playlist"
+        kind = f"{label}: {title}" if title else ("Single video" if self._kind == VIDEO else "Single song")
         self.summary.setText(f"{kind} - {len(entries)} item(s), {known} already known.")
         self.bar.setValue(0)
         self.status.setText("")

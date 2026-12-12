@@ -137,7 +137,8 @@ Restart your terminal after installing FFmpeg so it is available on `PATH`.
 
 ## Using it
 
-1. Paste a YouTube, Facebook or Instagram link and press **Enter** (or **Fetch**).
+1. Paste a YouTube, Facebook or Instagram link and press **Enter** (or **Fetch**), or type an artist
+   name to list each of their songs once.
 2. Tick the items you want. With *Skip tracks already in the archive* on, known items start unticked.
    Audio and video downloads are tracked separately, so having the song does not skip the video.
 3. Choose an audio or video format and the folder (default `~/Music/Tunegrab` for audio,
