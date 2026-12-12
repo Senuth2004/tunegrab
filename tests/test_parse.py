@@ -197,3 +197,65 @@ def test_artist_search_without_results_raises(monkeypatch):
     monkeypatch.setattr("tunegrab.downloader.YoutubeDL", FakeYDL)
     with pytest.raises(ValueError, match="No songs found"):
         fetch_info("Nobody at all")
+
+
+def test_download_retries_after_youtube_refuses_with_403(monkeypatch, tmp_path):
+    from yt_dlp.utils import DownloadError
+    from tunegrab import downloader
+    from tunegrab.downloader import DEFAULT_FORMAT, Entry, download_entry
+    song = tmp_path / "Song [abc].opus"
+    song.write_bytes(b"x")
+    calls = []
+
+    class FakeYDL:
+        def __init__(self, options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def add_post_processor(self, pp):
+            pass
+
+        def extract_info(self, url, download):
+            calls.append(url)
+            if len(calls) == 1:
+                raise DownloadError("ERROR: unable to download video data: HTTP Error 403: Forbidden")
+            return {"id": "abc", "title": "Song", "requested_downloads": [{"filepath": str(song)}]}
+
+    monkeypatch.setattr(downloader, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(downloader, "attach_postprocessors", lambda *a, **k: None)
+    entry = Entry(key="youtube abc", id="abc", title="Song", url="https://youtu.be/abc")
+    res = download_entry(entry, tmp_path, DEFAULT_FORMAT, False, lambda *a: None, lambda: False)
+    assert res.path == str(song) and len(calls) == 2
+
+
+def test_other_download_errors_are_not_retried(monkeypatch, tmp_path):
+    from yt_dlp.utils import DownloadError
+    from tunegrab import downloader
+    from tunegrab.downloader import DEFAULT_FORMAT, Entry, download_entry
+    calls = []
+
+    class FakeYDL:
+        def __init__(self, options):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def extract_info(self, url, download):
+            calls.append(url)
+            raise DownloadError("ERROR: Video unavailable")
+
+    monkeypatch.setattr(downloader, "YoutubeDL", FakeYDL)
+    monkeypatch.setattr(downloader, "attach_postprocessors", lambda *a, **k: None)
+    entry = Entry(key="youtube abc", id="abc", title="Song", url="https://youtu.be/abc")
+    with pytest.raises(DownloadError):
+        download_entry(entry, tmp_path, DEFAULT_FORMAT, False, lambda *a: None, lambda: False)
+    assert len(calls) == 1

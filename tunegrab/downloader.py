@@ -12,7 +12,7 @@ from urllib.parse import quote
 
 from yt_dlp import YoutubeDL
 from yt_dlp.postprocessor import FFmpegPostProcessor, get_postprocessor
-from yt_dlp.utils import DownloadCancelled
+from yt_dlp.utils import DownloadCancelled, DownloadError
 
 from .library import Library
 from .recommend import normalize
@@ -200,6 +200,8 @@ def search_artist(name: str, cookies_browser: str = "") -> tuple[list[Entry], Op
     if not (info or {}).get("entries"):
         raise ValueError(f"No songs found for \"{name}\".")
     entries, _ = parse_info(info)
+    for e in entries:  # YouTube Music's song list does not name the artist: it is the one searched for
+        e.uploader = e.uploader or name
     return unique_tracks(entries), name
 
 
@@ -233,6 +235,7 @@ def build_opts(dest: Path, hook: Callable[[dict], None], cookies_browser: str = 
             {"key": "FFmpegThumbnailsConvertor", "format": "jpg", "when": "before_dl"},
         ],
         "progress_hooks": [hook],
+        "concurrent_fragment_downloads": 4,  # segmented (HLS/DASH) formats fetch 4 pieces at once
     }
     executable = ffmpeg_location()
     if executable:
@@ -259,6 +262,10 @@ def attach_postprocessors(ydl: YoutubeDL, codec: str, crop_square: bool, kind: s
     for step in steps:
         args = dict(step)
         ydl.add_post_processor(get_postprocessor(args.pop("key"))(ydl, **args))
+
+
+# YouTube now and then refuses a fresh download link with 403; a new lookup gets a working one.
+RETRIES_403 = 2
 
 
 def download_entry(
@@ -292,9 +299,15 @@ def download_entry(
     if entry.index:  # one item of a multi-video post: pick it out of the playlist
         opts["noplaylist"] = False
         opts["playlist_items"] = str(entry.index)
-    with YoutubeDL(opts) as ydl:
-        attach_postprocessors(ydl, codec, crop_square, kind)
-        info = ydl.extract_info(entry.url, download=True)
+    for attempt in range(RETRIES_403 + 1):
+        try:
+            with YoutubeDL(opts) as ydl:
+                attach_postprocessors(ydl, codec, crop_square, kind)
+                info = ydl.extract_info(entry.url, download=True)
+            break
+        except DownloadError as exc:
+            if "HTTP Error 403" not in str(exc) or attempt == RETRIES_403:
+                raise
 
     if info and (info.get("_type") == "playlist" or "entries" in info):
         info = next((e for e in info.get("entries") or [] if e), None)

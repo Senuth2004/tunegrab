@@ -143,7 +143,8 @@ Restart your terminal after installing FFmpeg so it is available on `PATH`.
    Audio and video downloads are tracked separately, so having the song does not skip the video.
 3. Choose an audio or video format and the folder (default `~/Music/Tunegrab` for audio,
    `~/Videos/Tunegrab` for video). Playlists get their own sub-folder.
-4. Press **Download selected**. A desktop notification appears when it is done (needs `notify-send`, which most KDE installs have).
+4. Set **At once** to how many items download at the same time (default 3; lower it on a slow
+   connection), then press **Download selected**. A desktop notification appears when it is done (needs `notify-send`, which most KDE installs have).
 
 If Instagram or Facebook says you must log in, sign in with your browser, choose that browser under
 **Sign-in cookies from**, and fetch again. Cookies are read locally by yt-dlp and are not stored by

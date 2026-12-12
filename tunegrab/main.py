@@ -5,6 +5,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -13,7 +15,7 @@ from PySide6.QtGui import QAction, QDesktopServices, QIcon
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QCheckBox, QComboBox, QFileDialog, QHBoxLayout,
     QHeaderView, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
-    QPushButton, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
+    QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget, QVBoxLayout, QWidget,
 )
 from yt_dlp.utils import DownloadCancelled, sanitize_filename
 
@@ -22,12 +24,16 @@ from .downloader import (
     AUDIO, AUDIO_FORMATS, COOKIE_BROWSERS, DEFAULT_FORMAT, FORMATS, VIDEO, VIDEO_FORMATS, Entry,
     Result, download_entry, fetch_info, is_link, ffmpeg_location, format_kind, library_key,
 )
-from .library import BLOCKED, DOWNLOADED, Library
+from .library import BLOCKED, DOWNLOADED, Library, Track
+from .recommend import same_song, song_identity
 from .theme import apply_theme
 
 KEY_ROLE = Qt.ItemDataRole.UserRole
 NO_COOKIES = "None (public posts only)"
 LOGIN_HINTS = ("login", "log in", "cookies", "rate-limit", "rate limit", "private", "checkpoint")
+
+
+DUPLICATE = "duplicate"  # the same song is listed earlier in the fetched list
 
 
 def needs_login(msg: str) -> bool:
@@ -86,36 +92,45 @@ class DownloadWorker(QThread):
     finished_all = Signal(int, int, bool)  # ok, failed, cancelled
 
     def __init__(self, jobs: list[tuple[int, Entry]], dest: Path, fmt: str, crop: bool,
-                 cookies_browser: str = ""):
+                 cookies_browser: str = "", parallel: int = 1):
         super().__init__()
         self.jobs, self.dest, self.fmt, self.crop = jobs, dest, fmt, crop
-        self.cookies_browser = cookies_browser
+        self.cookies_browser, self.parallel = cookies_browser, max(1, parallel)
         self._cancel = False
 
     def cancel(self) -> None:
         self._cancel = True
 
     def run(self) -> None:
-        ok = failed = 0
-        for row, entry in self.jobs:
+        counts = {"ok": 0, "failed": 0}
+        lock = threading.Lock()
+
+        def one(row: int, entry: Entry) -> None:
             if self._cancel:
-                break
+                return
             try:
                 res = download_entry(
                     entry, self.dest, self.fmt, self.crop,
-                    lambda pct, txt, r=row: self.progress.emit(r, pct, txt),
+                    lambda pct, txt: self.progress.emit(row, pct, txt),
                     lambda: self._cancel,
                     self.cookies_browser,
                 )
             except DownloadCancelled:
-                break
+                return
             except Exception as exc:
-                failed += 1
+                with lock:
+                    counts["failed"] += 1
                 self.track_failed.emit(row, str(exc).replace("ERROR: ", "")[:300])
-                continue
-            ok += 1
+                return
+            with lock:
+                counts["ok"] += 1
             self.track_done.emit(row, res)
-        self.finished_all.emit(ok, failed, self._cancel)
+
+        # Each download gets its own connection: YouTube limits the speed per connection, not per user.
+        with ThreadPoolExecutor(max_workers=self.parallel) as pool:
+            for fut in [pool.submit(one, row, entry) for row, entry in self.jobs]:
+                fut.result()
+        self.finished_all.emit(counts["ok"], counts["failed"], self._cancel)
 
 
 class SuggestWorker(QThread):
@@ -193,6 +208,9 @@ class MainWindow(QMainWindow):
         self.playlist_title: Optional[str] = None
         self.fetcher: Optional[FetchWorker] = None
         self._artist_search = False
+        self._row_pct: dict[int, float] = {}  # rows downloading now -> percent
+        self._songs: dict = {}
+        self._dupes: dict[int, int] = {}  # row -> earlier row with the same song
         self.worker: Optional[DownloadWorker] = None
         self._download_active = False
 
@@ -273,6 +291,13 @@ class MainWindow(QMainWindow):
         saved = self.settings.value("format", DEFAULT_FORMAT)
         self.format.setCurrentText(saved if saved in FORMATS else DEFAULT_FORMAT)
         opts.addWidget(self.format)
+        opts.addSpacing(12)
+        opts.addWidget(QLabel("At once:"))
+        self.parallel = QSpinBox()
+        self.parallel.setRange(1, 5)
+        self.parallel.setValue(self.settings.value("parallel", 3, type=int))
+        self.parallel.setToolTip("How many items download at the same time. Lower it on a slow connection.")
+        opts.addWidget(self.parallel)
         opts.addSpacing(12)
         opts.addWidget(QLabel("Save to:"))
         music = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.MusicLocation)
@@ -363,21 +388,40 @@ class MainWindow(QMainWindow):
             self.folder.setText(d)
 
     def _set_checks(self, want) -> None:
+        self._index_library()
         for row, entry in enumerate(self.entries):
-            t = self.lib.get(self._key(entry))
-            state = t.status if t else None
+            _, state = self._status_text(entry, row)
             self.table.item(row, 0).setCheckState(
                 Qt.CheckState.Checked if want(state) else Qt.CheckState.Unchecked)
 
-    def _status_text(self, entry: Entry) -> tuple[str, Optional[str]]:
+    def _index_library(self) -> None:
+        """Library tracks of the current kind (audio or video) by song name, to spot other uploads."""
+        self._songs: dict[str, list[tuple[tuple[str, str], Track]]] = {}
+        for t in self.lib.all():
+            if Library.is_video(t.key) == (self._kind == VIDEO):
+                ident = song_identity(t.title, t.uploader)
+                self._songs.setdefault(ident[1], []).append((ident, t))
+
+    def _match(self, entry: Entry) -> Optional[Track]:
+        """The library track for this item: the same upload, or else the same song from another one."""
         t = self.lib.get(self._key(entry))
+        if t is not None:
+            return t
+        ident = song_identity(entry.title, entry.uploader)
+        return next((t for other, t in self._songs.get(ident[1], []) if same_song(ident, other)), None)
+
+    def _status_text(self, entry: Entry, row: int = -1) -> tuple[str, Optional[str]]:
+        if row in self._dupes:
+            return f"Same song as row {self._dupes[row] + 1}", DUPLICATE
+        t = self._match(entry)
         if t is None:
             return "New", None
+        other = "" if t.key == self._key(entry) else " (other upload)"
         if t.status == BLOCKED:
-            return "Deleted earlier - blocked", BLOCKED
+            return "Deleted earlier - blocked" + other, BLOCKED
         if t.path and not os.path.exists(t.path):
-            return "In archive (file missing)", DOWNLOADED
-        return "Already downloaded", DOWNLOADED
+            return "In archive (file missing)" + other, DOWNLOADED
+        return "Already downloaded" + other, DOWNLOADED
 
     def fetch(self) -> None:
         url = self.url.text().strip()
@@ -425,11 +469,20 @@ class MainWindow(QMainWindow):
 
     def _fetched(self, entries: list, title: Optional[str]) -> None:
         self.entries, self.playlist_title = entries, title
+        self._index_library()
+        self._dupes, first = {}, []
+        for row, e in enumerate(entries):
+            ident = song_identity(e.title, e.uploader)
+            earlier = next((r for r, other in first if same_song(ident, other)), None)
+            if earlier is None:
+                first.append((row, ident))
+            else:
+                self._dupes[row] = earlier
         self.table.setRowCount(len(entries))
         skip = self.use_archive.isChecked()
         known = 0
         for row, e in enumerate(entries):
-            text, state = self._status_text(e)
+            text, state = self._status_text(e, row)
             known += state is not None
             item = QTableWidgetItem(e.title)
             item.setFlags(Qt.ItemFlag.ItemIsUserCheckable | Qt.ItemFlag.ItemIsEnabled
@@ -494,11 +547,13 @@ class MainWindow(QMainWindow):
                          ("video_folder", self._folders[VIDEO]),
                          ("archive", self.use_archive.isChecked()),
                          ("own_folder", self.own_folder.isChecked()),
-                         ("crop", self.crop.isChecked())):
+                         ("crop", self.crop.isChecked()),
+                         ("parallel", self.parallel.value())):
             self.settings.setValue(key, val)
         self.worker = DownloadWorker(jobs, dest, self.format.currentText(),
-                                     self.crop.isChecked() and self._kind == AUDIO, self.cookies_browser())
-        self._jobs_total, self._jobs_done = len(jobs), 0
+                                     self.crop.isChecked() and self._kind == AUDIO, self.cookies_browser(),
+                                     self.parallel.value())
+        self._jobs_total, self._jobs_done, self._row_pct = len(jobs), 0, {}
         self.worker.progress.connect(self._progress)
         self.worker.track_done.connect(self._track_done)
         self.worker.track_failed.connect(self._track_failed)
@@ -520,11 +575,13 @@ class MainWindow(QMainWindow):
     def _progress(self, row: int, pct: float, text: str) -> None:
         self._set_status(row, f"{text} {pct:.0f}%" if text == "Downloading" else text)
         self.table.scrollToItem(self.table.item(row, 0))
-        self.bar.setValue(int((self._jobs_done + pct / 100) / self._jobs_total * 100))
-        self.status.setText(f"Item {self._jobs_done + 1} of {self._jobs_total}")
+        self._row_pct[row] = pct
+        self.bar.setValue(int((self._jobs_done + sum(self._row_pct.values()) / 100) / self._jobs_total * 100))
+        self.status.setText(f"{self._jobs_done} of {self._jobs_total} done, {len(self._row_pct)} in progress")
 
     def _track_done(self, row: int, res: Result) -> None:
         self._jobs_done += 1
+        self._row_pct.pop(row, None)
         playlist = self.playlist_title or ""
         self.lib.add_downloaded(res.key, res.title, res.uploader, res.path, playlist)
         self._set_status(row, "Done" if res.has_thumbnail else "Done (no cover art offered)")
@@ -533,6 +590,7 @@ class MainWindow(QMainWindow):
 
     def _track_failed(self, row: int, msg: str) -> None:
         self._jobs_done += 1
+        self._row_pct.pop(row, None)
         self._set_status(row, "Failed")
         self.table.item(row, 2).setToolTip(msg)
         hint = " (try choosing a browser under \"Sign-in cookies from\")" if needs_login(msg) else ""

@@ -52,6 +52,23 @@ def normalize(text: str) -> str:
     return re.sub(r"[^\w]+", " ", text).strip()
 
 
+def song_identity(title: str, uploader: str = "") -> tuple[str, str]:
+    """(artist, song), loosely: "Coldplay - Yellow (Official Video)" from any channel, "Yellow" by
+    "Coldplay - Topic" and "Yellow (Lyrics)" by "ColdplayVEVO" all give ("coldplay", "yellow")."""
+    m = re.match(r"(.+?)\s+[-\u2013\u2014]\s+(.+)", title or "")
+    artist, song = (m.group(1), m.group(2)) if m else (uploader or "", title or "")
+    song = re.sub(r"\s(ft|feat|featuring)\b.*", "", song, flags=re.I)  # "Song ft. X" -> "Song"
+    artist = re.sub(r"(\s*-\s*topic|vevo|\s+official)$", "", artist.strip(), flags=re.I)
+    return normalize(artist), normalize(song)
+
+
+def same_song(a: tuple[str, str], b: tuple[str, str]) -> bool:
+    """Same song name, and the artists agree where both are known ("coldplay" vs "coldplay x bts")."""
+    (artist_a, song_a), (artist_b, song_b) = a, b
+    return bool(song_a) and song_a == song_b and (
+        not artist_a or not artist_b or artist_a in artist_b or artist_b in artist_a)
+
+
 def youtube_id(key: str) -> Optional[str]:
     """ "youtube abc" or "youtube abc video" -> "abc"; other sites -> None."""
     parts = key.split()

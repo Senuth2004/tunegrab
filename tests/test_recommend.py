@@ -82,3 +82,19 @@ def test_fetch_mix_reads_a_limited_flat_playlist(monkeypatch):
     assert [e["id"] for e in recommend.fetch_mix("abc")] == ["a"]
     assert seen["url"] == "https://www.youtube.com/watch?v=abc&list=RDabc"
     assert seen["opts"]["extract_flat"] == "in_playlist" and seen["opts"]["playlistend"] == recommend.MIX_DEPTH + 1
+
+
+def test_same_song_from_other_channels_and_uploads():
+    from tunegrab.recommend import same_song, song_identity
+    yellow = song_identity("Yellow", "Coldplay - Topic")
+    assert yellow == ("coldplay", "yellow")
+    for title, uploader in (("Coldplay - Yellow (Official Video)", "Coldplay"),
+                            ("Coldplay - Yellow [Lyrics]", "7clouds"),      # re-upload, other channel
+                            ("Yellow (Live)", "ColdplayVEVO"),
+                            ("Yellow ft. Someone", "Coldplay"),
+                            ("Coldplay – Yellow", ""),
+                            ("Yellow", "")):                                 # artist unknown
+        assert same_song(yellow, song_identity(title, uploader)), title
+    assert not same_song(yellow, song_identity("Yellow", "Some Other Band"))
+    assert not same_song(yellow, song_identity("Coldplay - Fix You", "Coldplay"))
+    assert not same_song(("", ""), ("", ""))

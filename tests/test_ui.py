@@ -411,3 +411,90 @@ def test_suggest_with_empty_library_explains_why(win, monkeypatch):
     monkeypatch.setattr(main_mod, "SuggestWorker", InlineWorker)
     win.suggest_music()
     assert "Download a few songs" in win.sugg_status.text()
+
+
+def test_download_worker_runs_items_in_parallel(monkeypatch, tmp_path):
+    import threading
+    import time
+    QApplication.instance() or QApplication([])
+    lock, state = threading.Lock(), {"now": 0, "peak": 0}
+
+    def fake_download(entry, dest, fmt, crop, on_progress, should_cancel, cookies):
+        with lock:
+            state["now"] += 1
+            state["peak"] = max(state["peak"], state["now"])
+        time.sleep(0.05)
+        with lock:
+            state["now"] -= 1
+        if entry.id == "id2":
+            raise RuntimeError("HTTP Error 404")
+        on_progress(100.0, "Downloading")
+        return Result(entry.key, entry.title, "", str(tmp_path / entry.id), True)
+
+    monkeypatch.setattr(main_mod, "download_entry", fake_download)
+    jobs = [(i, Entry(key=f"youtube id{i}", id=f"id{i}", title=f"Song {i}", url="u")) for i in range(7)]
+    worker = main_mod.DownloadWorker(jobs, tmp_path, "opus", True, parallel=3)
+    done, failed, finished = [], [], []
+    worker.track_done.connect(lambda row, res: done.append(row))
+    worker.track_failed.connect(lambda row, msg: failed.append(row))
+    worker.finished_all.connect(lambda *a: finished.append(a))
+    worker.run()  # in this thread; the pool inside still runs three at a time
+    QApplication.processEvents()
+    assert state["peak"] == 3
+    assert sorted(done) == [0, 1, 3, 4, 5, 6] and failed == [2]
+    assert finished == [(6, 1, False)]
+
+
+def test_cancelled_worker_starts_no_more_items(monkeypatch, tmp_path):
+    QApplication.instance() or QApplication([])
+    started = []
+
+    def fake_download(entry, *args):
+        started.append(entry.id)
+        worker.cancel()
+        raise main_mod.DownloadCancelled()
+
+    monkeypatch.setattr(main_mod, "download_entry", fake_download)
+    jobs = [(i, Entry(key=f"youtube id{i}", id=f"id{i}", title="t", url="u")) for i in range(6)]
+    worker = main_mod.DownloadWorker(jobs, tmp_path, "opus", True, parallel=2)
+    finished = []
+    worker.finished_all.connect(lambda *a: finished.append(a))
+    worker.run()
+    QApplication.processEvents()
+    assert len(started) <= 2 and finished == [(0, 0, True)]
+
+
+def test_overall_progress_counts_items_downloading_together(win):
+    win._fetched(entries(), "Mix")
+    win._jobs_total, win._jobs_done, win._row_pct = 3, 0, {}
+    win._progress(0, 50.0, "Downloading")
+    win._progress(1, 100.0, "Downloading")
+    assert win.bar.value() == 50 and "2 in progress" in win.status.text()
+    win._track_done(1, Result("youtube id1", "Song 1", "", "/x", True))
+    win._progress(0, 50.0, "Downloading")
+    assert win.bar.value() == 50 and "1 of 3 done, 1 in progress" in win.status.text()
+
+
+def test_other_upload_of_a_downloaded_song_is_recognised(win):
+    win.lib.add_downloaded("youtube orig", "Yellow", "Coldplay", "/music/yellow.opus", "")
+    win.use_archive.setChecked(True)
+    win._fetched([
+        Entry(key="youtube reup", id="reup", title="Coldplay - Yellow (Official Video)", url="u", uploader="Lyrics"),
+        Entry(key="youtube other", id="other", title="Yellow", url="u", uploader="Another Band"),
+        Entry(key="youtube fix", id="fix", title="Fix You", url="u", uploader="Coldplay"),
+        Entry(key="youtube fix2", id="fix2", title="Coldplay - Fix You (Lyrics)", url="u", uploader="7clouds"),
+    ], "Mix")
+    status = [win.table.item(r, 2).text() for r in range(4)]
+    assert status[0] == "In archive (file missing) (other upload)"
+    assert status[1] == "New" and status[2] == "New"
+    assert status[3] == "Same song as row 3"
+    checked = [win.table.item(r, 0).checkState() == Qt.CheckState.Checked for r in range(4)]
+    assert checked == [False, True, True, False]
+    win._set_checks(lambda s: s is None)  # "Select new only" leaves known songs and repeats out
+    assert [win.table.item(r, 0).checkState() == Qt.CheckState.Checked for r in range(4)] == checked
+
+
+def test_video_downloads_do_not_count_as_the_song(win):
+    win.lib.add_downloaded("youtube orig video", "Yellow", "Coldplay", "/v/yellow.mp4", "")
+    win._fetched([Entry(key="youtube reup", id="reup", title="Coldplay - Yellow", url="u")], None)
+    assert win.table.item(0, 2).text() == "New"  # audio format is selected

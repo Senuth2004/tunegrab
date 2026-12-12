@@ -3,6 +3,14 @@
 ## Unreleased
 - Type an artist name instead of a link to list their songs from YouTube Music, each song once
   (repeats, live versions and re-uploads are left out). Tick all or some and download as usual.
+- Downloads run in parallel: 3 at a time by default, set with **At once** (1-5). YouTube limits
+  speed per connection, so a playlist finishes about twice as fast or more.
+- A download YouTube refuses with "HTTP Error 403" is retried with a fresh link instead of failing.
+- Segmented (HLS/DASH) formats download 4 pieces at once.
+- The same song from another upload or channel (a lyric video, the YouTube Music version, a
+  re-upload) now shows as "Already downloaded (other upload)" instead of "New", and a song listed
+  twice in one fetch is marked "Same song as row N". Both start unticked when skipping archived tracks.
+- Artist search results show the artist in the Uploader column.
 
 ## 0.4.0
 - Added video downloads: mp4 (best, 1080p, 720p, 480p) and mkv, with merged audio, thumbnail and title.
